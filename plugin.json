@@ -1,0 +1,56 @@
+{
+  "id": "tg-sender",
+  "name": "Telegram и генерация картинок",
+  "version": "1.0.2",
+  "description": "Отправляет текст и нарисованные Pollinations AI картинки в Telegram по голосовой команде и через инструменты ИИ-агента.",
+  "author": "zadik47-code",
+  "homepage": "https://github.com/zadik47-code/yajarvis-tg-sender",
+  "kind": "lua",
+  "main": "main.lua",
+  "api": 1,
+  "min_core": "0.11.0",
+  "category": "assistant",
+  "icon": "link",
+  "provides": ["commands", "tools"],
+  "permissions": ["commands", "tools", "network"],
+  "network_allow": [
+    "api.telegram.org",
+    "image.pollinations.ai"
+  ],
+  "settings": [
+    {
+      "key": "bot_token",
+      "label": "Токен Telegram-бота",
+      "type": "password",
+      "default": "",
+      "required": true,
+      "hint": "Откройте @BotFather в Telegram → /newbot → задайте имя и username (на конце bot) → скопируйте HTTP API token. Затем нажмите Start в созданном боте."
+    },
+    {
+      "key": "chat_id",
+      "label": "Telegram chat_id",
+      "type": "text",
+      "default": "",
+      "required": true,
+      "hint": "Откройте @userinfobot в Telegram и нажмите Start — он пришлёт числовой ID. Для группы или канала добавьте бота администратором и укажите chat_id (обычно начинается с -100)."
+    },
+    {
+      "key": "timeout_ms",
+      "label": "Таймаут запросов, мс",
+      "type": "number",
+      "default": 7000,
+      "min": 2000,
+      "max": 15000,
+      "hint": "Максимальное ожидание ответа Telegram API, от 2000 до 15000 мс."
+    },
+    {
+      "key": "image_size",
+      "label": "Размер картинки, px",
+      "type": "number",
+      "default": 1024,
+      "min": 256,
+      "max": 1536,
+      "hint": "Ширина и высота квадратной картинки для Pollinations AI."
+    }
+  ]
+}
