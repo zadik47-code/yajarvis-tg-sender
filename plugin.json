@@ -1,8 +1,8 @@
 {
   "id": "tg-sender",
   "name": "Telegram и генерация картинок",
-  "version": "1.0.2",
-  "description": "Отправляет текст и нарисованные Pollinations AI картинки в Telegram по голосовой команде и через инструменты ИИ-агента.",
+  "version": "1.0.3",
+  "description": "Отправляет текст и картинки Pollinations AI в Telegram, а также озвучивает входящие текстовые и голосовые сообщения Telegram на колонке YaJarvis.",
   "author": "zadik47-code",
   "homepage": "https://github.com/zadik47-code/yajarvis-tg-sender",
   "kind": "lua",
@@ -12,7 +12,7 @@
   "category": "assistant",
   "icon": "link",
   "provides": ["commands", "tools"],
-  "permissions": ["commands", "tools", "network"],
+  "permissions": ["commands", "tools", "network", "storage", "timers", "say", "transcribe"],
   "network_allow": [
     "api.telegram.org",
     "image.pollinations.ai"
@@ -51,6 +51,29 @@
       "min": 256,
       "max": 1536,
       "hint": "Ширина и высота квадратной картинки для Pollinations AI."
+    },
+    {
+      "key": "listen_enabled",
+      "label": "Слушать сообщения Telegram и озвучивать на колонке",
+      "type": "bool",
+      "default": false,
+      "hint": "Если включено — плагин опрашивает бота и озвучивает входящие текстовые и голосовые сообщения на колонке YaJarvis. Голосовые распознаются через STT, выбранный в настройках YaJarvis."
+    },
+    {
+      "key": "allowed_users",
+      "label": "Разрешённые Telegram ID",
+      "type": "text",
+      "default": "",
+      "hint": "Числовые ID пользователей или чатов через запятую. Если пусто — используется chat_id выше. Чтобы узнать ID, напишите боту /start или /whoami."
+    },
+    {
+      "key": "poll_interval_s",
+      "label": "Интервал опроса Telegram, с",
+      "type": "number",
+      "default": 2,
+      "min": 1,
+      "max": 60,
+      "hint": "Как часто проверять новые сообщения бота, от 1 до 60 секунд."
     }
   ]
 }

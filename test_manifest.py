@@ -70,6 +70,8 @@ def main():
         fail("author плагина — zadik47-code, а не автор YaJarvis")
     if not re.fullmatch(r"\d+\.\d+\.\d+", str(manifest.get("version", ""))):
         fail("version должен быть SemVer")
+    if manifest.get("version") != "1.0.3":
+        fail(f"ожидается версия 1.0.3: {manifest.get('version')!r}")
     if manifest.get("kind") != "lua" or manifest.get("main") != "main.lua":
         fail("ожидается kind=lua и main=main.lua")
     if manifest.get("api") != 1:
@@ -90,7 +92,9 @@ def main():
     if not set(provides) <= ALLOWED_PROVIDES:
         fail(f"неизвестные provides: {provides!r}")
     permissions = manifest.get("permissions", [])
-    expected_permissions = {"commands", "tools", "network"}
+    expected_permissions = {
+        "commands", "tools", "network", "storage", "timers", "say", "transcribe",
+    }
     if set(permissions) != expected_permissions or len(permissions) != len(expected_permissions):
         fail(f"permissions должны быть ровно {sorted(expected_permissions)}: {permissions!r}")
     extra = set(permissions) - ALLOWED_LUA_PERMISSIONS
@@ -140,7 +144,10 @@ def main():
                 fail(f"settings.{key}: default для number должен быть числом")
             if default < lo or default > hi:
                 fail(f"settings.{key}: default вне диапазона min..max")
-    for required_key in ("bot_token", "chat_id", "timeout_ms", "image_size"):
+    for required_key in (
+        "bot_token", "chat_id", "timeout_ms", "image_size",
+        "listen_enabled", "allowed_users", "poll_interval_s",
+    ):
         if required_key not in settings_by_key:
             fail(f"нет настройки {required_key}")
     for secret_key in ("bot_token", "chat_id"):
@@ -150,9 +157,18 @@ def main():
         fail("bot_token должен быть type=password")
     if settings_by_key["chat_id"].get("type") != "text":
         fail("chat_id должен быть type=text")
-    for num_key in ("timeout_ms", "image_size"):
+    for num_key in ("timeout_ms", "image_size", "poll_interval_s"):
         if settings_by_key[num_key].get("type") != "number":
             fail(f"{num_key} должен быть type=number")
+    if settings_by_key["listen_enabled"].get("type") != "bool":
+        fail("listen_enabled должен быть type=bool")
+    if settings_by_key["allowed_users"].get("type") != "text":
+        fail("allowed_users должен быть type=text")
+    if settings_by_key["listen_enabled"].get("default") is not False:
+        fail("listen_enabled по умолчанию должен быть false")
+    if not (1 <= settings_by_key["poll_interval_s"].get("min", 0)
+            and settings_by_key["poll_interval_s"].get("max", 0) <= 60):
+        fail("poll_interval_s должен быть в диапазоне 1..60")
 
     actions = manifest.get("actions", [])
     if actions:
@@ -162,14 +178,20 @@ def main():
     lua = main_lua.read_text(encoding="utf-8")
     for needle in (
         "jarvis.fetch", "jarvis.json.encode", "jarvis.json.decode",
-        "jarvis.urlencode", "jarvis.random", "tools =", "handler = function",
-        "command = function", "init = function", "configure = function",
+        "jarvis.urlencode", "jarvis.random", "jarvis.say", "jarvis.transcribe",
+        "jarvis.store.get", "jarvis.store.set",
+        "jarvis.timers.after", "jarvis.timers.cancel",
+        "tools =", "handler = function", "command = function",
+        "init = function", "configure = function", "getUpdates", "getFile",
         "api.telegram.org", "image.pollinations.ai",
         "send", "send_photo", "draw_and_send",
     ):
         if needle not in lua:
             fail(f"в main.lua нет {needle}")
-    fetch_lines = [line for line in lua.splitlines() if "jarvis.fetch" in line]
+    fetch_lines = [
+        line for line in lua.splitlines()
+        if "jarvis.fetch" in line and "type(jarvis.fetch)" not in line
+    ]
     if not fetch_lines:
         fail("в main.lua нет вызовов jarvis.fetch")
     for line in fetch_lines:
@@ -177,6 +199,20 @@ def main():
             fail(f"jarvis.fetch не в pcall: {line.strip()}")
     if "pcall(jarvis.json.decode" not in lua:
         fail("jarvis.json.decode не в pcall")
+    if "pcall(jarvis.json.encode" not in lua:
+        fail("jarvis.json.encode не в pcall")
+    if "pcall(jarvis.say" not in lua:
+        fail("jarvis.say не в pcall")
+    if "pcall(jarvis.transcribe" not in lua:
+        fail("jarvis.transcribe не в pcall")
+    if "pcall(jarvis.store.get" not in lua:
+        fail("jarvis.store.get не в pcall")
+    if "pcall(jarvis.store.set" not in lua:
+        fail("jarvis.store.set не в pcall")
+    if "pcall(jarvis.timers.after" not in lua:
+        fail("jarvis.timers.after не в pcall")
+    if "jarvis.ask" in lua:
+        fail("jarvis.ask не используется: озвучка идёт через jarvis.say")
     for forbidden in (
         "os.", "io.", "require(", "dofile(", "loadfile(", "collectgarbage",
         "package.", "debug.", "coroutine", "os.date", "os.time",
