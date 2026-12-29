@@ -193,6 +193,58 @@ local say_log = {}
 local say_error = nil
 local transcribe_calls = {}
 local transcribe_handler = nil
+local now_value = 1798488000000
+local ask_log = {}
+local ask_handler = nil
+local plugins_calls = {}
+local plugins_handler = nil
+
+local function default_plugins_handler(plugin_id, tool_name, args, opts)
+  if plugin_id == "voice-macros" and tool_name == "macro_list" then
+    return {
+      ok = true,
+      result = {
+        ok = true,
+        text = "Доброе утро (morning); Проверка сети (netcheck)",
+        macro_list = {
+          { id = "morning", name = "Доброе утро", enabled = true, builtin = true, steps_count = 2 },
+          { id = "netcheck", name = "Проверка сети", enabled = true, builtin = true, steps_count = 2 },
+          { id = "disabled_one", name = "Выключен", enabled = false, builtin = true, steps_count = 1 },
+        },
+        macros = { { id = "morning", name = "Доброе утро" } },
+      },
+    }
+  end
+  if plugin_id == "voice-macros" and tool_name == "macro_run" then
+    local name = type(args) == "table" and tostring(args.name or args.id or "") or ""
+    return {
+      ok = true,
+      result = {
+        ok = true,
+        macro = name,
+        speech = "Макрос " .. name .. " выполнен.",
+        text = "Макрос " .. name .. " выполнен.",
+      },
+    }
+  end
+  if plugin_id == "doh-checker" and tool_name == "dns_check_ai" then
+    return {
+      ok = true,
+      result = {
+        ok = true,
+        best = "dns.comss.one",
+        active = "dns.comss.one",
+        working_count = 1,
+        total = 2,
+        results = {
+          { host = "dns.comss.one", ok = true, all_ok = true, ok_count = 4, total_domains = 4, ms = 120 },
+          { host = "dns.dns-ai.ru", ok = false, error = "timeout" },
+        },
+      },
+    }
+  end
+  return { ok = false, error = "нет инструмента " .. tostring(plugin_id) .. "." .. tostring(tool_name), code = "not_found" }
+end
 
 local function default_fetch(url, opts)
   if url:find("^https://image%.pollinations%.ai/prompt/") then
@@ -277,6 +329,13 @@ local function reset_env(opts)
   transcribe_handler = opts.transcribe_handler or function()
     return { ok = true, text = "привет из голосового" }
   end
+  now_value = opts.now or 1798488000000
+  ask_log = {}
+  ask_handler = opts.ask_handler or function(text, options)
+    return { ok = true, answer = "ответ на: " .. tostring(text) }
+  end
+  plugins_calls = {}
+  plugins_handler = opts.plugins_handler or default_plugins_handler
   local token = "123:SECRET_TOKEN"
   if opts.bot_token ~= nil then token = opts.bot_token end
   local chat = "12345"
@@ -296,7 +355,7 @@ local function reset_env(opts)
       poll_interval_s = poll_interval,
     },
     info = { timezone = "Europe/Moscow" },
-    now = function() return opts.now or 1798488000000 end,
+    now = function() return now_value end,
     norm = mock_norm,
     normalize = function(s)
       local t = mock_norm(s)
@@ -354,6 +413,23 @@ local function reset_env(opts)
       transcribe_calls[#transcribe_calls + 1] = { b64 = b64, options = options }
       return transcribe_handler(b64, options)
     end
+  end
+  if not opts.ask_missing then
+    jarvis.ask = function(text, options)
+      ask_log[#ask_log + 1] = { text = text, options = options }
+      return ask_handler(text, options)
+    end
+  end
+  if not opts.plugins_missing then
+    jarvis.plugins = {
+      list = function() return {} end,
+      call = function(plugin_id, tool_name, args, opts)
+        plugins_calls[#plugins_calls + 1] = {
+          plugin_id = plugin_id, tool = tool_name, args = args, opts = opts,
+        }
+        return plugins_handler(plugin_id, tool_name, args, opts)
+      end,
+    }
   end
   plugin = dofile("main.lua")
   plugin.init()
@@ -1360,5 +1436,364 @@ do
   assert_eq(store_data.offset, 56, "offset ушёл за все пропущенные")
   print("OK polling: timers/первый запуск")
 end
+
+-- 20. Inline-кнопки: callback_query, авторизация и действия
+do
+  local function run_updates(updates)
+    fetch_handler = function(url, opts)
+      if url:find("/getUpdates", 1, true) then
+        return { status = 200, ok = true, body = json_encode({ ok = true, result = updates }) }
+      end
+      if url:find("^https://api%.telegram%.org/bot") then
+        return ok_telegram()
+      end
+      error("unexpected fetch: " .. tostring(url))
+    end
+    run_next_timer()
+  end
+
+  local function callback_update(update_id, data, from_id, chat_id)
+    local uid = from_id or 777
+    return {
+      update_id = update_id,
+      callback_query = {
+        id = "cb" .. tostring(update_id),
+        from = { id = uid },
+        data = data,
+        message = {
+          message_id = 500 + update_id,
+          date = 1798488000,
+          chat = { id = chat_id or uid },
+        },
+      },
+    }
+  end
+
+  local function answer_payloads()
+    local out = {}
+    for _, c in ipairs(telegram_calls("answerCallbackQuery")) do
+      out[#out + 1] = telegram_json_payload(c)
+    end
+    return out
+  end
+
+  -- run:ping через кнопку
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  run_updates({ callback_update(200, "run:ping") })
+  local answers = answer_payloads()
+  assert_eq(#answers, 1, "answerCallbackQuery вызван один раз")
+  assert_eq(answers[1].callback_query_id, "cb200", "callback_query_id")
+  contains(answers[1].text, "Проверяю пинг", "текст ответа на кнопку")
+  assert_eq(#ask_log, 1, "кнопка пинга вызывает ask")
+  assert_eq(ask_log[1].text, "проверь пинг", "текст пинга из кнопки")
+  assert_eq(#say_log, 1, "кнопка пинга озвучивает ответ")
+
+  -- run:doh
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  run_updates({ callback_update(201, "run:doh") })
+  assert_eq(#answer_payloads(), 1, "ответ на кнопку DoH")
+  assert_eq(plugins_calls[1].plugin_id, "doh-checker", "кнопка DoH -> doh-checker")
+  contains(telegram_json_payload(telegram_calls("sendMessage")[#telegram_calls("sendMessage")]).text,
+    "Лучший под ИИ", "отчёт DoH из кнопки")
+
+  -- mode:cmd: кнопка включает режим и правит сообщение меню
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  run_updates({ callback_update(202, "mode:cmd") })
+  assert_eq(store_data.mode, "cmd", "кнопка включает режим команды")
+  assert_eq(store_data.mode_until, 1798488000000 + 120000, "кнопка ставит 2 минуты")
+  assert_eq(#answer_payloads(), 1, "ответ на кнопку режима")
+  local edits = telegram_calls("editMessageText")
+  assert_eq(#edits, 1, "меню отредактировано")
+  local edit_payload = telegram_json_payload(edits[1])
+  assert_eq(edit_payload.message_id, 702, "edit message_id")
+  contains(edit_payload.text, "Режим: команда", "меню показывает режим команды")
+  assert_true(type(edit_payload.reply_markup) == "table", "меню сохраняет кнопки")
+
+  -- mode:say: сбрасывает режим
+  run_updates({ callback_update(203, "mode:say") })
+  assert_eq(store_data.mode, nil, "кнопка режима озвучки сбрасывает cmd")
+  assert_eq(#telegram_calls("editMessageText"), 2, "меню отредактировано повторно")
+
+  -- macro:<id>
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  run_updates({ callback_update(204, "macro:morning") })
+  assert_eq(#answer_payloads(), 1, "ответ на кнопку макроса")
+  local run_call = nil
+  for _, c in ipairs(plugins_calls) do
+    if c.tool == "macro_run" then run_call = c break end
+  end
+  assert_true(run_call ~= nil, "кнопка макроса вызывает macro_run")
+  assert_eq(run_call.plugin_id, "voice-macros", "макрос запускает voice-macros")
+  assert_eq(run_call.args.name, "morning", "id макроса передан")
+  local macro_msg = telegram_json_payload(telegram_calls("sendMessage")[#telegram_calls("sendMessage")]).text
+  contains(macro_msg, "Макрос «morning» выполнен", "подтверждение макроса")
+  assert_eq(#say_log, 0, "озвучку макроса делает voice-macros, дубля нет")
+
+  -- macro_run без speech: озвучиваем итог сами
+  reset_env({
+    listen_enabled = true,
+    allowed_users = "777",
+    plugins_handler = function(plugin_id, tool_name)
+      if tool_name == "macro_run" then
+        return { ok = true, result = { ok = true, macro = "night", speech = "", text = "Спокойной ночи" } }
+      end
+      return default_plugins_handler(plugin_id, tool_name)
+    end,
+  })
+  run_updates({ callback_update(205, "macro:night") })
+  assert_eq(#say_log, 1, "пустой speech озвучивается из text")
+  assert_eq(say_log[1], "Спокойной ночи", "текст fallback-озвучки")
+
+  -- ошибка макроса
+  reset_env({
+    listen_enabled = true,
+    allowed_users = "777",
+    plugins_handler = function(plugin_id, tool_name)
+      if tool_name == "macro_run" then
+        return { ok = false, error = "Макрос не найден", code = "invalid" }
+      end
+      return default_plugins_handler(plugin_id, tool_name)
+    end,
+  })
+  run_updates({ callback_update(206, "macro:ghost") })
+  contains(telegram_json_payload(telegram_calls("sendMessage")[#telegram_calls("sendMessage")]).text,
+    "Не удалось выполнить макрос", "ошибка макроса в чат")
+
+  -- action:close удаляет меню
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  run_updates({ callback_update(207, "action:close") })
+  local dels = telegram_calls("deleteMessage")
+  assert_eq(#dels, 1, "кнопка закрытия удаляет сообщение")
+  assert_eq(telegram_json_payload(dels[1]).message_id, 707, "delete message_id")
+  assert_eq(#telegram_calls("sendMessage"), 0, "закрытие ничего не пишет в чат")
+
+  -- неизвестное действие
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  run_updates({ callback_update(208, "what:ever") })
+  contains(answer_payloads()[1].text, "Неизвестное действие", "неизвестная кнопка")
+
+  -- неразрешённый пользователь: alert без действий
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  run_updates({ callback_update(209, "run:ping", 888, 888) })
+  answers = answer_payloads()
+  assert_eq(#answers, 1, "неразрешённому отвечаем alert")
+  assert_eq(answers[1].show_alert, true, "alert для неразрешённого")
+  contains(answers[1].text, "Доступ не разрешён", "текст отказа")
+  assert_eq(#ask_log, 0, "неразрешённый callback не выполняется")
+  assert_eq(#telegram_calls("sendMessage"), 0, "неразрешённому не пишем в чат")
+
+  -- callback от бота игнорируется
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  local bot_cb = callback_update(210, "run:ping")
+  bot_cb.callback_query.from.is_bot = true
+  run_updates({ bot_cb })
+  assert_eq(#answer_payloads(), 0, "callback бота игнорируется")
+  assert_eq(#ask_log, 0, "callback бота не выполняется")
+
+  -- без настроенного доступа: alert + подсказка с ID
+  reset_env({ listen_enabled = true, chat_id = "", allowed_users = "" })
+  run_updates({ callback_update(211, "run:ping", 555, 555) })
+  answers = answer_payloads()
+  assert_eq(#answers, 1, "без доступа отвечаем alert")
+  contains(answers[1].text, "Доступ не настроен", "текст про доступ")
+  local no_access = telegram_calls("sendMessage")
+  assert_eq(#no_access, 1, "подсказка с ID")
+  contains(telegram_json_payload(no_access[1]).text, "Ваш Telegram ID: 555", "ID в подсказке")
+
+  -- callback_query не ломает offset
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  run_updates({ callback_update(212, "action:close") })
+  assert_eq(store_data.offset, 213, "offset учитывает callback_query")
+  print("OK callback_query")
+end
+
+-- 19. Команды управления колонкой: /actions, /ping, /doh, /cmd, /say
+do
+  local function run_updates(updates)
+    fetch_handler = function(url, opts)
+      if url:find("/getUpdates", 1, true) then
+        return { status = 200, ok = true, body = json_encode({ ok = true, result = updates }) }
+      end
+      if url:find("^https://api%.telegram%.org/bot") then
+        return ok_telegram()
+      end
+      error("unexpected fetch: " .. tostring(url))
+    end
+    run_next_timer()
+  end
+
+  local function text_update(update_id, text, from_id)
+    return {
+      update_id = update_id,
+      message = {
+        message_id = update_id,
+        date = 1798488000,
+        chat = { id = from_id or 777 },
+        from = { id = from_id or 777 },
+        text = text,
+      },
+    }
+  end
+
+  local function last_send_payload()
+    local sm = telegram_calls("sendMessage")
+    if #sm == 0 then error("нет sendMessage") end
+    return telegram_json_payload(sm[#sm])
+  end
+
+  -- /actions: кнопки и макросы из voice-macros
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  run_updates({ text_update(100, "/actions") })
+  local payload = last_send_payload()
+  contains(payload.text, "Управление колонкой YaJarvis", "/actions заголовок")
+  contains(payload.text, "Режим: озвучка", "/actions режим")
+  assert_true(type(payload.reply_markup) == "table", "/actions с reply_markup")
+  local rows = payload.reply_markup.inline_keyboard
+  assert_true(type(rows) == "table" and #rows >= 4, "/actions строки кнопок")
+  local flat = {}
+  for _, row in ipairs(rows) do
+    for _, btn in ipairs(row) do
+      flat[#flat + 1] = tostring(btn.text) .. "|" .. tostring(btn.callback_data)
+    end
+  end
+  local joined = table.concat(flat, "\n")
+  contains(joined, "run:ping", "кнопка пинга")
+  contains(joined, "run:doh", "кнопка DoH")
+  contains(joined, "mode:cmd", "кнопка режима команды")
+  contains(joined, "mode:say", "кнопка режима озвучки")
+  contains(joined, "action:close", "кнопка закрытия")
+  contains(joined, "macro:morning", "кнопка макроса morning")
+  not_contains(joined, "disabled_one", "выключенный макрос скрыт")
+  assert_eq(#say_log, 0, "/actions ничего не озвучивает")
+  assert_true(#plugins_calls >= 1, "/actions спрашивает macro_list")
+  assert_eq(plugins_calls[1].plugin_id, "voice-macros", "macro_list у voice-macros")
+  assert_eq(plugins_calls[1].tool, "macro_list", "инструмент macro_list")
+
+  -- /ping: команда через «мозг» колонки и озвучка ответа
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  run_updates({ text_update(101, "/ping") })
+  assert_eq(#ask_log, 1, "/ping вызывает jarvis.ask")
+  assert_eq(ask_log[1].text, "проверь пинг", "текст для jarvis.ask")
+  assert_eq(ask_log[1].options.speak, false, "ask без собственной озвучки")
+  assert_eq(#say_log, 1, "/ping озвучивает ответ")
+  contains(say_log[1], "ответ на: проверь пинг", "озвучен ответ ассистента")
+  contains(last_send_payload().text, "Проверка пинга", "подтверждение пинга")
+
+  -- /doh: прямой вызов doh-checker и отчёт в чат
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  run_updates({ text_update(102, "/doh") })
+  assert_eq(#plugins_calls, 1, "/doh вызывает doh-checker")
+  assert_eq(plugins_calls[1].plugin_id, "doh-checker", "плагин DoH")
+  assert_eq(plugins_calls[1].tool, "dns_check_ai", "инструмент dns_check_ai")
+  local doh_text = last_send_payload().text
+  contains(doh_text, "Проверка DoH", "заголовок отчёта DoH")
+  contains(doh_text, "dns.comss.one", "рабочий сервер в отчёте")
+  contains(doh_text, "Лучший под ИИ", "лучший сервер в отчёте")
+  assert_eq(#say_log, 1, "/doh коротко озвучивает итог")
+  contains(say_log[1], "dns.comss.one", "озвучен лучший сервер")
+
+  -- /doh при недоступном doh-checker: понятная ошибка, без падения
+  reset_env({
+    listen_enabled = true,
+    allowed_users = "777",
+    plugins_handler = function()
+      return { ok = false, error = "Плагин «doh-checker» выключен", code = "not_found" }
+    end,
+  })
+  run_updates({ text_update(103, "/doh") })
+  contains(last_send_payload().text, "Не удалось проверить DoH", "ошибка вызова doh-checker")
+  contains(last_send_payload().text, "not_found", "код ошибки плагина")
+  assert_eq(#say_log, 0, "при ошибке DoH не озвучивает")
+
+  -- /cmd без текста включает режим на 2 минуты
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  run_updates({ text_update(104, "/cmd") })
+  assert_eq(store_data.mode, "cmd", "режим команды сохранён")
+  assert_eq(store_data.mode_until, 1798488000000 + 120000, "режим команды на 2 минуты")
+  contains(last_send_payload().text, "Режим команды включён на 2 минуты", "подтверждение режима")
+
+  -- следующее сообщение выполняется как команда и сбрасывает режим
+  run_updates({ text_update(105, "включи свет в комнате") })
+  assert_eq(#ask_log, 1, "сообщение в режиме команды идёт в jarvis.ask")
+  assert_eq(ask_log[1].text, "включи свет в комнате", "текст команды")
+  assert_eq(store_data.mode, nil, "режим команды сброшен после выполнения")
+  assert_eq(store_data.mode_until, nil, "таймер режима очищен")
+  assert_eq(#say_log, 1, "ответ команды озвучен")
+  contains(last_send_payload().text, "Команда выполнена", "подтверждение выполнения")
+
+  -- /cmd с текстом выполняет сразу и не включает режим
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  run_updates({ text_update(106, "/cmd проверь погоду") })
+  assert_eq(#ask_log, 1, "/cmd с текстом сразу вызывает ask")
+  assert_eq(ask_log[1].text, "проверь погоду", "аргумент команды")
+  assert_eq(store_data.mode, nil, "режим не включается при аргументе")
+  contains(last_send_payload().text, "Команда выполнена", "ответ на /cmd с текстом")
+
+  -- истёкший режим команды трактуется как озвучка
+  reset_env({
+    listen_enabled = true,
+    allowed_users = "777",
+    store = { mode = "cmd", mode_until = 1798488000000 - 1000 },
+  })
+  run_updates({ text_update(107, "просто текст") })
+  assert_eq(#ask_log, 0, "истёкший режим не вызывает ask")
+  assert_eq(#say_log, 1, "истёкший режим озвучивает текст")
+  assert_eq(store_data.mode, nil, "истёкший режим очищен")
+
+  -- /say выключает режим команды
+  reset_env({
+    listen_enabled = true,
+    allowed_users = "777",
+    store = { mode = "cmd", mode_until = 1798488000000 + 60000 },
+  })
+  run_updates({ text_update(108, "/say") })
+  assert_eq(store_data.mode, nil, "/say сбрасывает режим")
+  contains(last_send_payload().text, "Режим озвучки включён", "подтверждение /say")
+
+  -- /status показывает режим
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  run_updates({ text_update(109, "/status") })
+  contains(last_send_payload().text, "Режим: озвучка", "/status режим")
+
+  -- /help перечисляет новые команды
+  reset_env({ listen_enabled = true, allowed_users = "777" })
+  run_updates({ text_update(110, "/help") })
+  local help_text = last_send_payload().text
+  contains(help_text, "/actions", "help упоминает /actions")
+  contains(help_text, "/cmd", "help упоминает /cmd")
+  contains(help_text, "/doh", "help упоминает /doh")
+
+  -- без права ask: понятная ошибка
+  reset_env({ listen_enabled = true, allowed_users = "777", ask_missing = true })
+  run_updates({ text_update(111, "/ping") })
+  contains(last_send_payload().text, "jarvis.ask недоступен", "подсказка про право ask")
+  assert_eq(#say_log, 0, "без ask ничего не озвучено")
+
+  -- ask вернул ошибку
+  reset_env({
+    listen_enabled = true,
+    allowed_users = "777",
+    ask_handler = function() return { ok = false, error = "LLM offline" } end,
+  })
+  run_updates({ text_update(112, "/ping") })
+  contains(last_send_payload().text, "LLM offline", "ошибка ask показана в чате")
+
+  -- без права plugins: /actions без макросов, /doh с ошибкой
+  reset_env({ listen_enabled = true, allowed_users = "777", plugins_missing = true })
+  run_updates({ text_update(113, "/actions") })
+  payload = last_send_payload()
+  contains(payload.text, "Управление колонкой", "/actions работает без plugins")
+  flat = {}
+  for _, row in ipairs(payload.reply_markup.inline_keyboard) do
+    for _, btn in ipairs(row) do flat[#flat + 1] = tostring(btn.callback_data) end
+  end
+  joined = table.concat(flat, "\n")
+  contains(joined, "run:ping", "базовые кнопки без plugins")
+  not_contains(joined, "macro:", "макросов без plugins нет")
+  run_updates({ text_update(114, "/doh") })
+  contains(last_send_payload().text, "jarvis.plugins.call недоступен", "подсказка про право plugins")
+  print("OK команды управления")
+end
+
 
 print("ALL TG-SENDER TESTS PASSED")

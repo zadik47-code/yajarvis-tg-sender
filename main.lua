@@ -17,6 +17,13 @@ local MAX_VOICE_BYTES = 2 * 1024 * 1024
 local MAX_SAY_CHARS = 600
 local POLL_BACKOFF_BASE_MS = 2000
 local POLL_BACKOFF_MAX_MS = 60000
+local MODE_SAY = "say"
+local MODE_CMD = "cmd"
+local MODE_CMD_DURATION_MS = 120 * 1000
+local MAX_MACRO_BUTTONS = 8
+local MACRO_LIST_TIMEOUT_MS = 5000
+local MACRO_RUN_TIMEOUT_MS = 30000
+local DOH_TIMEOUT_MS = 25000
 
 local TELEGRAM_API_ORIGIN = "https://api.telegram.org"
 local TELEGRAM_BASE = TELEGRAM_API_ORIGIN .. "/bot"
@@ -163,6 +170,19 @@ local function utf8_truncate(s, max_chars)
   local cut = utf8.offset(s, max_chars + 1)
   if not cut then return s end
   return s:sub(1, cut - 1)
+end
+
+local function truncate_bytes(s, max_bytes)
+  s = tostring(s or "")
+  local limit = math.max(0, math.floor(tonumber(max_bytes) or 0))
+  if #s <= limit then return s end
+  local cut = limit
+  while cut > 0 do
+    local next_byte = s:byte(cut + 1)
+    if next_byte == nil or next_byte < 128 or next_byte >= 192 then break end
+    cut = cut - 1
+  end
+  return s:sub(1, cut)
 end
 
 local function replace_plain(s, needle, replacement)
@@ -466,15 +486,62 @@ local function telegram_get(method, query, token, timeout_ms)
   return parse_telegram_response(ok, res)
 end
 
-local function send_text_to(token, chat_id, raw)
+local function send_text_to(token, chat_id, raw, reply_markup)
   local text = trim(tostring(raw or ""))
   if text == "" or chat_id == nil or tostring(chat_id) == "" then
     return false, "пустой текст или чат"
   end
   text = utf8_truncate(text, MAX_TEXT_LEN)
-  local data, err = telegram_json("sendMessage", {
+  local payload = {
     chat_id = tostring(chat_id),
     text = text,
+  }
+  if type(reply_markup) == "table" then
+    payload.reply_markup = reply_markup
+  end
+  local data, err = telegram_json("sendMessage", payload, token, math.min(cfg.timeout_ms, 10000))
+  if not data then return false, err end
+  return true, nil
+end
+
+local function answer_callback_query(token, callback_query_id, text, show_alert)
+  if callback_query_id == nil or tostring(callback_query_id) == "" then
+    return false, "нет callback_query_id"
+  end
+  local payload = { callback_query_id = tostring(callback_query_id) }
+  local t = trim(tostring(text or ""))
+  if t ~= "" then
+    payload.text = utf8_truncate(t, 200)
+    if show_alert == true then payload.show_alert = true end
+  end
+  local data, err = telegram_json("answerCallbackQuery", payload, token, math.min(cfg.timeout_ms, 10000))
+  if not data then return false, err end
+  return true, nil
+end
+
+local function edit_message_text(token, chat_id, message_id, raw, reply_markup)
+  local text = trim(tostring(raw or ""))
+  if text == "" or message_id == nil then
+    return false, "пустое сообщение"
+  end
+  local payload = {
+    chat_id = tostring(chat_id),
+    message_id = message_id,
+    text = utf8_truncate(text, MAX_TEXT_LEN),
+  }
+  if type(reply_markup) == "table" then
+    payload.reply_markup = reply_markup
+  end
+  local data, err = telegram_json("editMessageText", payload, token, math.min(cfg.timeout_ms, 10000))
+  if not data then return false, err end
+  return true, nil
+end
+
+local function delete_message(token, chat_id, message_id)
+  if message_id == nil then return false, "нет message_id" end
+  local data, err = telegram_json("deleteMessage", {
+    chat_id = tostring(chat_id),
+    message_id = message_id,
   }, token, math.min(cfg.timeout_ms, 10000))
   if not data then return false, err end
   return true, nil
@@ -821,9 +888,7 @@ end
 local function speak_text(text)
   local spoken = trim(tostring(text or ""))
   if spoken == "" then return false, "пустой текст" end
-  if utf8_len(spoken) > MAX_SAY_CHARS then
-    spoken = utf8_truncate(spoken, MAX_SAY_CHARS)
-  end
+  spoken = utf8_truncate(spoken, MAX_SAY_CHARS)
   if type(jarvis) ~= "table" or type(jarvis.say) ~= "function" then
     return false, "jarvis.say недоступен"
   end
@@ -832,6 +897,322 @@ local function speak_text(text)
     return false, err
   end
   return true, nil, spoken
+end
+
+local function ask_jarvis(text, speak)
+  if type(jarvis) ~= "table" or type(jarvis.ask) ~= "function" then
+    return nil, "jarvis.ask недоступен (нужно ядро YaJarvis 0.11.x с правом ask)"
+  end
+  local ok, res = pcall(jarvis.ask, tostring(text or ""), { speak = speak == true })
+  if not ok then
+    return nil, clean_error(res)
+  end
+  if type(res) ~= "table" then
+    return nil, "некорректный ответ ассистента"
+  end
+  if res.ok ~= true then
+    return nil, clean_error(res.error or "ассистент не ответил")
+  end
+  local answer = trim(tostring(res.answer or ""))
+  if answer == "" then
+    return nil, "ассистент вернул пустой ответ"
+  end
+  return answer, nil
+end
+
+local function call_plugin_tool(plugin_id, tool_name, args, timeout_ms)
+  if type(jarvis) ~= "table" or type(jarvis.plugins) ~= "table"
+      or type(jarvis.plugins.call) ~= "function" then
+    return nil, "jarvis.plugins.call недоступен (нужно право plugins и ядро 0.11.2+)"
+  end
+  local opts = {}
+  if type(timeout_ms) == "number" and timeout_ms >= 1000 then
+    opts.timeout_ms = math.floor(timeout_ms)
+  end
+  local ok, reply = pcall(jarvis.plugins.call, plugin_id, tool_name, args or {}, opts)
+  if not ok then
+    return nil, clean_error(reply)
+  end
+  if type(reply) ~= "table" then
+    return nil, "некорректный ответ плагина"
+  end
+  if reply.ok ~= true then
+    local code = reply.code and (" [" .. tostring(reply.code) .. "]") or ""
+    return nil, clean_error(reply.error or "плагин не ответил") .. code
+  end
+  if type(reply.result) == "table" and reply.result.ok == false then
+    return nil, clean_error(reply.result.text or reply.result.error or "плагин вернул ошибку")
+  end
+  return reply.result, nil
+end
+
+local function current_mode_mode()
+  local now = now_ms()
+  local mode = trim(tostring(store_get("mode") or ""))
+  if mode ~= MODE_CMD and mode ~= MODE_SAY then
+    if store_get("mode") ~= nil then
+      store_set("mode", nil)
+      store_set("mode_until", nil)
+    end
+    return MODE_SAY
+  end
+  if mode == MODE_CMD then
+    local until_ms = tonumber(store_get("mode_until"))
+    if now == nil or until_ms == nil or until_ms <= now then
+      store_set("mode", nil)
+      store_set("mode_until", nil)
+      return MODE_SAY
+    end
+  end
+  return mode
+end
+
+local function set_mode(mode)
+  if mode == MODE_CMD then
+    local now = now_ms() or 0
+    store_set("mode", MODE_CMD)
+    store_set("mode_until", now + MODE_CMD_DURATION_MS)
+    return MODE_CMD, now + MODE_CMD_DURATION_MS
+  end
+  store_set("mode", nil)
+  store_set("mode_until", nil)
+  return MODE_SAY, nil
+end
+
+local function mode_summary()
+  local mode = current_mode_mode()
+  if mode == MODE_CMD then
+    local until_ms = tonumber(store_get("mode_until"))
+    local now = now_ms()
+    local left = 0
+    if until_ms and now then left = math.max(0, math.ceil((until_ms - now) / 1000)) end
+    return "команда (ещё ~" .. tostring(left) .. " с)"
+  end
+  return "озвучка"
+end
+
+local function macro_items_from(result)
+  local items = nil
+  if type(result) == "table" then
+    if type(result.macro_list) == "table" then
+      items = result.macro_list
+    elseif type(result.macros) == "table" then
+      items = result.macros
+    end
+  end
+  local out = {}
+  if type(items) ~= "table" then return out end
+  for _, m in ipairs(items) do
+    if type(m) == "table" then
+      local id = trim(tostring(m.id or m.name or ""))
+      local name = trim(tostring(m.name or m.id or ""))
+      if id ~= "" and name ~= "" then
+        out[#out + 1] = {
+          id = id,
+          name = name,
+          enabled = m.enabled ~= false,
+          builtin = m.builtin == true,
+        }
+      end
+    end
+  end
+  return out
+end
+
+local function fetch_macro_list()
+  local res, err = call_plugin_tool("voice-macros", "macro_list", {}, MACRO_LIST_TIMEOUT_MS)
+  if not res then
+    log_safe("не удалось получить макросы voice-macros: " .. tostring(err))
+    return {}
+  end
+  return macro_items_from(res)
+end
+
+local function actions_menu_text()
+  local mode = current_mode_mode()
+  local lines = { "Управление колонкой YaJarvis", "Режим: " .. mode_summary() }
+  if mode == MODE_CMD then
+    lines[#lines + 1] = "Следующее текстовое или голосовое сообщение выполнится как команда."
+  else
+    lines[#lines + 1] = "Обычные сообщения озвучиваются на колонке."
+  end
+  lines[#lines + 1] = "Кнопка «Режим команды» включает его на 2 минуты."
+  return table.concat(lines, "\n")
+end
+
+local function actions_menu_markup()
+  local macros = fetch_macro_list()
+  local rows = {
+    {
+      { text = "Проверить пинг", callback_data = "run:ping" },
+      { text = "Проверить DoH", callback_data = "run:doh" },
+    },
+    {
+      { text = "Режим команды (2 мин)", callback_data = "mode:cmd" },
+      { text = "Режим озвучки", callback_data = "mode:say" },
+    },
+  }
+  for _, m in ipairs(macros) do
+    if #rows >= MAX_MACRO_BUTTONS + 2 then break end
+    if m.enabled then
+      local label = m.name
+      if utf8_len(label) > 28 then label = utf8_truncate(label, 27) .. "…" end
+      rows[#rows + 1] = {
+        { text = label, callback_data = "macro:" .. truncate_bytes(m.id, 58) },
+      }
+    end
+  end
+  rows[#rows + 1] = {
+    { text = "Закрыть", callback_data = "action:close" },
+  }
+  return { inline_keyboard = rows }
+end
+
+local function run_assistant_command(text, token, chat_id, source_label)
+  local prompt = trim(tostring(text or ""))
+  if prompt == "" then
+    send_text_to(token, chat_id, "Пустая команда.")
+    return
+  end
+  local answer, err = ask_jarvis(prompt, false)
+  if not answer then
+    send_text_to(token, chat_id,
+      (source_label or "Команда") .. ": не удалось выполнить.\n" .. tostring(err))
+    return
+  end
+  local ok_say, say_err, spoken = speak_text(answer)
+  if ok_say then
+    send_text_to(token, chat_id,
+      "✅ " .. (source_label or "Команда") .. " выполнена.\n"
+      .. utf8_truncate(spoken or answer, 3600))
+  else
+    send_text_to(token, chat_id,
+      "✅ " .. (source_label or "Команда") .. " выполнена, но не удалось озвучить: "
+      .. clean_error(say_err) .. "\n" .. utf8_truncate(answer, 3500))
+  end
+end
+
+local function run_doh_check(token, chat_id)
+  local res, err = call_plugin_tool("doh-checker", "dns_check_ai", {}, DOH_TIMEOUT_MS)
+  if not res then
+    send_text_to(token, chat_id, "Не удалось проверить DoH: " .. tostring(err))
+    return
+  end
+  local lines = { "Проверка DoH под ИИ-агентов" }
+  local results = type(res.results) == "table" and res.results or {}
+  for _, r in ipairs(results) do
+    if type(r) == "table" and r.ok then
+      local mark = (r.host == res.active) and "[активен] " or (r.all_ok and "[OK] " or "[частично] ")
+      local suffix = r.partial and (", пропущено " .. tostring(r.skipped_domains or 0)) or ""
+      lines[#lines + 1] = mark .. tostring(r.host) .. " — " .. tostring(r.ok_count or 0)
+        .. "/" .. tostring(r.total_domains or 0) .. ", ~" .. tostring(r.ms or 0) .. " мс" .. suffix
+    elseif type(r) == "table" then
+      lines[#lines + 1] = "[FAIL] " .. tostring(r.host) .. " — " .. tostring(r.error or "ошибка")
+    end
+  end
+  if res.best then
+    lines[#lines + 1] = "Лучший под ИИ: " .. tostring(res.best)
+  else
+    lines[#lines + 1] = "Рабочих DoH-серверов не найдено."
+  end
+  lines[#lines + 1] = "Активный в плагине: " .. tostring(res.active or "неизвестно")
+  local report = table.concat(lines, "\n")
+  local ok_say, say_err = speak_text("Проверка DoH. Лучший сервер: "
+    .. (res.best and tostring(res.best) or "не найден."))
+  send_text_to(token, chat_id, report .. (ok_say and "" or ("\n\nНе удалось озвучить: " .. clean_error(say_err))))
+end
+
+local function run_macro_callback(macro_id, token, chat_id)
+  local id = trim(tostring(macro_id or ""))
+  if id == "" then
+    send_text_to(token, chat_id, "Не указан макрос.")
+    return
+  end
+  local res, err = call_plugin_tool("voice-macros", "macro_run", { name = id, id = id }, MACRO_RUN_TIMEOUT_MS)
+  if not res then
+    send_text_to(token, chat_id, "Не удалось выполнить макрос «" .. id .. "»: " .. tostring(err))
+    return
+  end
+  local speech = type(res) == "table" and trim(tostring(res.speech or "")) or ""
+  local text = type(res) == "table" and trim(tostring(res.text or "")) or ""
+  -- voice-macros: macro_run сам озвучивает speech через jarvis.say; если
+  -- speech пустой, плагин мог ничего не сказать — тогда озвучим итог здесь.
+  if speech == "" and text ~= "" then
+    speak_text(text)
+  end
+  local label = type(res) == "table" and tostring(res.macro or id) or id
+  send_text_to(token, chat_id,
+    "▶ Макрос «" .. label .. "» выполнен."
+    .. (speech ~= "" and ("\n" .. utf8_truncate(speech, 3500)) or ""))
+end
+
+local function command_text_arg(text)
+  local rest = trim(tostring(text or ""):gsub("^%S+", "", 1))
+  return rest
+end
+
+local function process_callback_query(token, cq)
+  if type(cq) ~= "table" then return end
+  if type(cq.from) == "table" and cq.from.is_bot == true then return end
+  local data = trim(tostring(cq.data or ""))
+  local from_id = (type(cq.from) == "table" and cq.from.id ~= nil)
+    and tostring(cq.from.id) or ""
+  local message = type(cq.message) == "table" and cq.message or {}
+  local chat_id = (type(message.chat) == "table" and message.chat.id ~= nil)
+    and tostring(message.chat.id) or from_id
+  local message_id = message.message_id
+  local cq_id = cq.id
+
+  local allow = parse_allowed()
+  if next(allow) == nil then
+    answer_callback_query(token, cq_id, "Доступ не настроен", true)
+    if chat_id ~= "" then
+      send_text_to(token, chat_id,
+        "Ваш Telegram ID: " .. from_id .. "\nID чата: " .. chat_id
+        .. "\nДоступ не настроен: добавьте ваш ID в настройку «Разрешённые Telegram ID» плагина «Telegram и генерация картинок».")
+    end
+    return
+  end
+  if allow[from_id] ~= true and allow[chat_id] ~= true then
+    answer_callback_query(token, cq_id, "Доступ не разрешён", true)
+    log_safe("callback от неразрешённого ID " .. from_id .. " проигнорирован")
+    return
+  end
+
+  if data == "run:ping" then
+    answer_callback_query(token, cq_id, "Проверяю пинг…")
+    run_assistant_command("проверь пинг", token, chat_id, "Проверка пинга")
+  elseif data == "run:doh" then
+    answer_callback_query(token, cq_id, "Проверяю DoH…")
+    run_doh_check(token, chat_id)
+  elseif data == "mode:cmd" then
+    set_mode(MODE_CMD)
+    answer_callback_query(token, cq_id, "Режим команды на 2 минуты")
+    if message_id ~= nil then
+      edit_message_text(token, chat_id, message_id, actions_menu_text(), actions_menu_markup())
+    else
+      send_text_to(token, chat_id, actions_menu_text(), actions_menu_markup())
+    end
+  elseif data == "mode:say" then
+    set_mode(MODE_SAY)
+    answer_callback_query(token, cq_id, "Режим озвучки")
+    if message_id ~= nil then
+      edit_message_text(token, chat_id, message_id, actions_menu_text(), actions_menu_markup())
+    else
+      send_text_to(token, chat_id, actions_menu_text(), actions_menu_markup())
+    end
+  elseif data == "action:close" then
+    answer_callback_query(token, cq_id, "Закрыто")
+    if message_id ~= nil then
+      delete_message(token, chat_id, message_id)
+    end
+  elseif data:sub(1, 6) == "macro:" then
+    local macro_id = trim(data:sub(7))
+    answer_callback_query(token, cq_id, "Запускаю макрос…")
+    run_macro_callback(macro_id, token, chat_id)
+  else
+    answer_callback_query(token, cq_id, "Неизвестное действие")
+  end
 end
 
 local function guess_audio_format(file_path)
@@ -942,13 +1323,45 @@ local function process_message(token, msg)
     if cmd == "/start" or cmd == "/help" then
       send_text_to(token, chat_id,
         "Telegram → колонка активна.\n"
-        .. "Отправьте текст или голосовое сообщение — плагин озвучит его на колонке.\n"
-        .. "Команды: /whoami — ваш ID, /status — состояние плагина.")
+        .. "Обычный текст или голосовое сообщение — озвучивается на колонке.\n"
+        .. "В режиме команды (2 мин) следующее сообщение выполняется как команда для ассистента.\n"
+        .. "Команды: /actions — меню кнопок, /ping — проверить пинг, /doh — проверить DoH, "
+        .. "/cmd [текст] — режим команды или выполнить команду сразу, /say — режим озвучки, "
+        .. "/status — состояние, /whoami — ваш ID.")
       return
     end
     if cmd == "/whoami" then
       send_text_to(token, chat_id,
         "Ваш Telegram ID: " .. from_id .. "\nID чата: " .. chat_id)
+      return
+    end
+    if cmd == "/actions" then
+      send_text_to(token, chat_id, actions_menu_text(), actions_menu_markup())
+      return
+    end
+    if cmd == "/say" then
+      set_mode(MODE_SAY)
+      send_text_to(token, chat_id, "🔊 Режим озвучки включён. Обычные сообщения озвучиваются на колонке.")
+      return
+    end
+    if cmd == "/cmd" then
+      local arg = command_text_arg(text)
+      if arg == "" then
+        set_mode(MODE_CMD)
+        send_text_to(token, chat_id,
+          "🛠 Режим команды включён на 2 минуты.\nОтправьте следующее текстовое или голосовое сообщение — оно выполнится как команда для ассистента, затем режим сбросится на озвучку.")
+        return
+      end
+      set_mode(MODE_SAY)
+      run_assistant_command(arg, token, chat_id, "Команда")
+      return
+    end
+    if cmd == "/ping" then
+      run_assistant_command("проверь пинг", token, chat_id, "Проверка пинга")
+      return
+    end
+    if cmd == "/doh" then
+      run_doh_check(token, chat_id)
       return
     end
     if cmd == "/status" then
@@ -958,16 +1371,19 @@ local function process_message(token, msg)
       table.sort(ids)
       send_text_to(token, chat_id,
         "Прослушивание: " .. (cfg.listen_enabled and "включено" or "выключено")
+        .. "\nРежим: " .. mode_summary()
         .. "\nИнтервал опроса: " .. tostring(cfg.poll_interval_s) .. " с"
         .. "\nРазрешённые ID: " .. (#ids > 0 and table.concat(ids, ", ") or "нет")
         .. "\nОзвучка на колонке: " .. (type(jarvis) == "table" and type(jarvis.say) == "function" and "доступна" or "недоступна"))
       return
     end
     send_text_to(token, chat_id,
-      "Неизвестная команда. Отправьте обычный текст или голосовое сообщение — оно прозвучит на колонке.")
+      "Неизвестная команда. Есть /actions, /ping, /doh, /cmd, /say, /status, /help, /whoami. "
+      .. "Обычный текст или голосовое сообщение озвучивается на колонке.")
     return
   end
 
+  local mode = current_mode_mode()
   if msg.voice ~= nil or msg.audio ~= nil then
     local media = msg.voice or msg.audio
     local heard, err = transcribe_media(token, media)
@@ -978,6 +1394,11 @@ local function process_message(token, msg)
     local caption = trim(type(msg.caption) == "string" and msg.caption or "")
     if caption ~= "" then
       heard = caption .. ": " .. heard
+    end
+    if mode == MODE_CMD then
+      set_mode(MODE_SAY)
+      run_assistant_command(heard, token, chat_id, "Команда из голосового")
+      return
     end
     local ok_say, say_err, spoken = speak_text(heard)
     if ok_say then
@@ -992,6 +1413,11 @@ local function process_message(token, msg)
   end
 
   if text ~= "" then
+    if mode == MODE_CMD then
+      set_mode(MODE_SAY)
+      run_assistant_command(text, token, chat_id, "Команда")
+      return
+    end
     local ok_say, say_err, spoken = speak_text(text)
     if ok_say then
       send_text_to(token, chat_id,
@@ -1080,13 +1506,25 @@ local function poll_once(my_gen)
         next_offset = update_id + 1
         store_set("offset", next_offset)
         local msg = upd.message
+        local cq = upd.callback_query
+        local stamp = nil
+        if type(msg) == "table" and type(msg.date) == "number" then
+          stamp = msg.date
+        elseif type(cq) == "table" and type(cq.message) == "table"
+            and type(cq.message.date) == "number" then
+          stamp = cq.message.date
+        end
         local too_old = first_run and count > 3 and i <= count - 3
-          and type(msg) == "table" and type(msg.date) == "number"
-          and now_s ~= nil and (now_s - msg.date > 300)
+          and stamp ~= nil and now_s ~= nil and (now_s - stamp > 300)
         if type(msg) == "table" and not too_old then
           local ok_p, perr = pcall(process_message, token, msg)
           if not ok_p then
             log_safe("ошибка обработки сообщения: " .. clean_error(perr))
+          end
+        elseif type(cq) == "table" and not too_old then
+          local ok_c, cerr = pcall(process_callback_query, token, cq)
+          if not ok_c then
+            log_safe("ошибка обработки кнопки: " .. clean_error(cerr))
           end
         end
       end

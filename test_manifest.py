@@ -70,8 +70,8 @@ def main():
         fail("author плагина — zadik47-code, а не автор YaJarvis")
     if not re.fullmatch(r"\d+\.\d+\.\d+", str(manifest.get("version", ""))):
         fail("version должен быть SemVer")
-    if manifest.get("version") != "1.0.3":
-        fail(f"ожидается версия 1.0.3: {manifest.get('version')!r}")
+    if manifest.get("version") != "1.1.0":
+        fail(f"ожидается версия 1.1.0: {manifest.get('version')!r}")
     if manifest.get("kind") != "lua" or manifest.get("main") != "main.lua":
         fail("ожидается kind=lua и main=main.lua")
     if manifest.get("api") != 1:
@@ -93,7 +93,8 @@ def main():
         fail(f"неизвестные provides: {provides!r}")
     permissions = manifest.get("permissions", [])
     expected_permissions = {
-        "commands", "tools", "network", "storage", "timers", "say", "transcribe",
+        "commands", "tools", "network", "storage", "timers", "say", "ask",
+        "transcribe", "plugins",
     }
     if set(permissions) != expected_permissions or len(permissions) != len(expected_permissions):
         fail(f"permissions должны быть ровно {sorted(expected_permissions)}: {permissions!r}")
@@ -179,12 +180,14 @@ def main():
     for needle in (
         "jarvis.fetch", "jarvis.json.encode", "jarvis.json.decode",
         "jarvis.urlencode", "jarvis.random", "jarvis.say", "jarvis.transcribe",
-        "jarvis.store.get", "jarvis.store.set",
+        "jarvis.store.get", "jarvis.store.set", "jarvis.ask", "jarvis.plugins",
         "jarvis.timers.after", "jarvis.timers.cancel",
         "tools =", "handler = function", "command = function",
         "init = function", "configure = function", "getUpdates", "getFile",
         "api.telegram.org", "image.pollinations.ai",
         "send", "send_photo", "draw_and_send",
+        "answerCallbackQuery", "editMessageText", "deleteMessage",
+        "callback_query",
     ):
         if needle not in lua:
             fail(f"в main.lua нет {needle}")
@@ -211,8 +214,10 @@ def main():
         fail("jarvis.store.set не в pcall")
     if "pcall(jarvis.timers.after" not in lua:
         fail("jarvis.timers.after не в pcall")
-    if "jarvis.ask" in lua:
-        fail("jarvis.ask не используется: озвучка идёт через jarvis.say")
+    if "pcall(jarvis.ask" not in lua:
+        fail("jarvis.ask не в pcall")
+    if "pcall(jarvis.plugins.call" not in lua:
+        fail("jarvis.plugins.call не в pcall")
     for forbidden in (
         "os.", "io.", "require(", "dofile(", "loadfile(", "collectgarbage",
         "package.", "debug.", "coroutine", "os.date", "os.time",
