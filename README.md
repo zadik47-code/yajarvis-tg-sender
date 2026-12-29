@@ -1,6 +1,6 @@
 # Telegram-диспетчер YaJarvis
 
-**Telegram-диспетчер, генератор картинок и документов для умной колонки** — плагин для [YaJarvis](https://github.com/newfpv/YaJarvis) (автор проекта YaJarvis — **jeesus (NewFPV)**; автор плагина **[zadik47-code](https://github.com/zadik47-code)**).
+**Telegram-диспетчер, генератор картинок и документов для умной колонки** — плагин для [YaJarvis](https://github.com/newfpv/YaJarvis) (автор проекта YaJarvis — **[newfpv (NewFPV)](https://github.com/newfpv)**; автор плагина **[zadik47-code](https://github.com/zadik47-code)**).
 
 Управляйте колонкой из Telegram как пультом: синее меню `/actions` с inline-кнопками, разовые команды `/cmd`, запуск макросов `voice-macros`, проверка пинга и DoH. А в обратную сторону — плагин озвучивает входящие текст и голосовые на колонке, отправляет текст, рисует картинки через Pollinations AI и присылает файлы `.html`, `.md`, `.txt` по голосовой команде или запросу Gemini-агента.
 
