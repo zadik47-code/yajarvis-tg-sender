@@ -846,9 +846,31 @@ local function extract_after_prefix(norm, prefixes)
   return nil
 end
 
+local send_now_playing
+
+local function is_now_playing_query(norm)
+  if norm == "" then return false end
+  if norm:find("шазам", 1, true) ~= nil then return true end
+  if not mentions_telegram(norm) then return false end
+  for _, phrase in ipairs({
+    "что играет", "что сейчас играет", "что за песня", "что за трек",
+    "какая песня", "какой трек", "какая музыка", "кто поет", "кто поёт",
+    "название трека", "название песни", "исполнител", "текущий трек",
+    "текущая песня", "что слушает",
+  }) do
+    if norm:find(phrase, 1, true) ~= nil then return true end
+  end
+  return false
+end
+
 local function handle_command(raw_text)
   local norm = normalize(raw_text)
   if norm == "" then return nil end
+
+  if is_now_playing_query(norm) then
+    local result = send_now_playing()
+    return result.text
+  end
 
   local draw_payload = extract_after_prefix(norm, DRAW_PREFIXES)
   if draw_payload ~= nil then
@@ -918,6 +940,28 @@ local function ask_jarvis(text, speak)
     return nil, "ассистент вернул пустой ответ"
   end
   return answer, nil
+end
+
+send_now_playing = function()
+  local answer, err = ask_jarvis("что сейчас играет", false)
+  if not answer then
+    return {
+      ok = false,
+      error = "ask_failed",
+      text = "Не_Shazam: не удалось узнать, что играет: " .. tostring(err),
+    }
+  end
+  local message = "🎵 Не_Shazam\n" .. utf8_truncate(answer, 3800)
+  local res = send_text(message)
+  if not res.ok then
+    return res
+  end
+  return {
+    ok = true,
+    text = "Отправил в Telegram: " .. utf8_truncate(answer, 350),
+    message_id = res.message_id,
+    now_playing = answer,
+  }
 end
 
 local function call_plugin_tool(plugin_id, tool_name, args, timeout_ms)
@@ -1046,6 +1090,9 @@ local function actions_menu_markup()
     {
       { text = "Проверить пинг", callback_data = "run:ping" },
       { text = "Проверить DoH", callback_data = "run:doh" },
+    },
+    {
+      { text = "🎵 Не_Shazam — что играет", callback_data = "run:now" },
     },
     {
       { text = "Режим команды (2 мин)", callback_data = "mode:cmd" },
@@ -1185,6 +1232,12 @@ local function process_callback_query(token, cq)
   elseif data == "run:doh" then
     answer_callback_query(token, cq_id, "Проверяю DoH…")
     run_doh_check(token, chat_id)
+  elseif data == "run:now" then
+    answer_callback_query(token, cq_id, "Узнаю, что играет…")
+    local res = send_now_playing()
+    if not res.ok then
+      send_text_to(token, chat_id, tostring(res.text or "Не_Shazam: не удалось узнать, что играет."))
+    end
   elseif data == "mode:cmd" then
     set_mode(MODE_CMD)
     answer_callback_query(token, cq_id, "Режим команды на 2 минуты")
@@ -1326,8 +1379,8 @@ local function process_message(token, msg)
         .. "Обычный текст или голосовое сообщение — озвучивается на колонке.\n"
         .. "В режиме команды (2 мин) следующее сообщение выполняется как команда для ассистента.\n"
         .. "Команды: /actions — меню кнопок, /ping — проверить пинг, /doh — проверить DoH, "
-        .. "/cmd [текст] — режим команды или выполнить команду сразу, /say — режим озвучки, "
-        .. "/status — состояние, /whoami — ваш ID.")
+        .. "/now — «Не_Shazam»: отправить, что играет, /cmd [текст] — режим команды или выполнить команду сразу, "
+        .. "/say — режим озвучки, /status — состояние, /whoami — ваш ID.")
       return
     end
     if cmd == "/whoami" then
@@ -1364,6 +1417,13 @@ local function process_message(token, msg)
       run_doh_check(token, chat_id)
       return
     end
+    if cmd == "/now" or cmd == "/shazam" then
+      local res = send_now_playing()
+      if not res.ok then
+        send_text_to(token, chat_id, tostring(res.text or "Не_Shazam: не удалось узнать, что играет."))
+      end
+      return
+    end
     if cmd == "/status" then
       local allowed = parse_allowed()
       local ids = {}
@@ -1378,7 +1438,7 @@ local function process_message(token, msg)
       return
     end
     send_text_to(token, chat_id,
-      "Неизвестная команда. Есть /actions, /ping, /doh, /cmd, /say, /status, /help, /whoami. "
+      "Неизвестная команда. Есть /actions, /ping, /doh, /now, /cmd, /say, /status, /help, /whoami. "
       .. "Обычный текст или голосовое сообщение озвучивается на колонке.")
     return
   end
@@ -1646,6 +1706,19 @@ local plugin = {
         end)
         if ok then return result end
         return { ok = false, error = "internal_error", text = "Не удалось отправить картинку в Telegram." }
+      end,
+    },
+    {
+      name = "now_playing",
+      description = "«Не_Shazam»: спрашивает у колонки, какой трек сейчас играет, и отправляет название трека и исполнителя в Telegram.",
+      parameters = {
+        type = "object",
+        properties = {},
+      },
+      handler = function()
+        local ok, result = pcall(send_now_playing)
+        if ok then return result end
+        return { ok = false, error = "internal_error", text = "Не_Shazam: не удалось отправить трек в Telegram." }
       end,
     },
     {

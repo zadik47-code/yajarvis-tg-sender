@@ -1659,6 +1659,7 @@ do
   local joined = table.concat(flat, "\n")
   contains(joined, "run:ping", "кнопка пинга")
   contains(joined, "run:doh", "кнопка DoH")
+  contains(joined, "run:now", "кнопка Не_Shazam")
   contains(joined, "mode:cmd", "кнопка режима команды")
   contains(joined, "mode:say", "кнопка режима озвучки")
   contains(joined, "action:close", "кнопка закрытия")
@@ -1793,6 +1794,87 @@ do
   run_updates({ text_update(114, "/doh") })
   contains(last_send_payload().text, "jarvis.plugins.call недоступен", "подсказка про право plugins")
   print("OK команды управления")
+end
+
+-- 21. «Не_Shazam»: голосовой командой отправляет трек и исполнителя в Telegram
+do
+  local function run_updates(updates)
+    fetch_handler = function(url, opts)
+      if url:find("/getUpdates", 1, true) then
+        return { status = 200, ok = true, body = json_encode({ ok = true, result = updates }) }
+      end
+      if url:find("^https://api%.telegram%.org/bot") then
+        return ok_telegram()
+      end
+      error("unexpected fetch: " .. tostring(url))
+    end
+    run_next_timer()
+  end
+
+  local function last_send_payload()
+    local sm = telegram_calls("sendMessage")
+    if #sm == 0 then error("нет sendMessage") end
+    return telegram_json_payload(sm[#sm])
+  end
+
+  local function track_ask()
+    return function(text)
+      return { ok = true, answer = "Играет «Кукла», исполнитель Кино." }
+    end
+  end
+
+  reset_env({ ask_handler = track_ask() })
+  local reply = plugin.command("отправь в тг что играет")
+  contains(reply, "Отправил в Telegram", "Не_Shazam ответ команды")
+  assert_eq(#ask_log, 1, "Не_Shazam спрашивает ассистента")
+  assert_eq(ask_log[1].text, "что сейчас играет", "текст вопроса о треке")
+  assert_eq(ask_log[1].options.speak, false, "ask без озвучки")
+  local now_payload = telegram_json_payload(telegram_calls("sendMessage")[1])
+  contains(now_payload.text, "Не_Shazam", "заголовок Не_Shazam")
+  contains(now_payload.text, "Кукла", "название трека в Telegram")
+  contains(now_payload.text, "Кино", "исполнитель в Telegram")
+
+  reset_env({ ask_handler = track_ask() })
+  plugin.command("Не шазам")
+  contains(telegram_json_payload(telegram_calls("sendMessage")[1]).text, "Кино", "фраза «не шазам»")
+
+  reset_env({ ask_handler = track_ask() })
+  plugin.command("скинь в телеграм какая песня играет")
+  contains(telegram_json_payload(telegram_calls("sendMessage")[1]).text, "Кукла", "какая песня играет")
+
+  reset_env({ ask_handler = track_ask() })
+  local tool_now = call_tool("now_playing", {})
+  assert_true(tool_now.ok, "tool now_playing ok")
+  assert_eq(tool_now.now_playing, "Играет «Кукла», исполнитель Кино.", "tool now_playing возвращает трек")
+  contains(telegram_json_payload(telegram_calls("sendMessage")[1]).text, "Кино", "tool now_playing отправил трек")
+
+  reset_env({ ask_handler = function()
+    return { ok = true, answer = "Сейчас ничего не играет. Сначала включите песню из Яндекс Музыки или YouTube." }
+  end })
+  plugin.command("что играет в тг")
+  contains(telegram_json_payload(telegram_calls("sendMessage")[1]).text, "ничего не играет", "ничего не играет")
+
+  reset_env({ listen_enabled = true, allowed_users = "777", ask_handler = track_ask() })
+  run_updates({ {
+    update_id = 115,
+    message = {
+      message_id = 115,
+      date = 1798488000,
+      chat = { id = 777 },
+      from = { id = 777 },
+      text = "/now",
+    },
+  } })
+  contains(last_send_payload().text, "Кино", "/now отправляет трек")
+
+  reset_env({ ask_missing = true })
+  local no_ask = plugin.command("не шазам")
+  contains(no_ask, "jarvis.ask недоступен", "Не_Shazam без права ask")
+  assert_eq(#calls, 0, "без ask в Telegram ничего не уходит")
+
+  reset_env()
+  assert_eq(plugin.command("что играет"), nil, "без telegram-упоминания обычный вопрос не перехватывается")
+  print("OK Не_Shazam")
 end
 
 

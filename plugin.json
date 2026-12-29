@@ -1,8 +1,8 @@
 {
   "id": "tg-sender",
   "name": "Telegram-диспетчер YaJarvis",
-  "version": "1.1.0",
-  "description": "Отправляет текст и картинки Pollinations AI в Telegram, озвучивает входящие сообщения Telegram на колонке YaJarvis, а также управляет колонкой через бота: меню /actions с inline-кнопками, /ping, /doh, /cmd, /say, макросы voice-macros.",
+  "version": "1.2.0",
+  "description": "Отправляет текст и картинки Pollinations AI в Telegram, озвучивает входящие сообщения Telegram на колонке YaJarvis, а также управляет колонкой через бота: меню /actions с inline-кнопками, /ping, /doh, /now, /cmd, /say, макросы voice-macros. «Не_Shazam»: голосовой командой отправляет название трека и исполнителя в Telegram-бот.",
   "author": "zadik47-code",
   "homepage": "https://github.com/zadik47-code/yajarvis-tg-sender",
   "kind": "lua",
