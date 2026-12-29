@@ -1877,5 +1877,94 @@ do
   print("OK Не_Shazam")
 end
 
+-- 22. send_document: документы .html, .md, .txt через sendDocument
+do
+  reset_env()
+  local html = "<!DOCTYPE html><html><body><h1>Привет</h1></body></html>"
+  local res = call_tool("send_document", {
+    filename = "story.html",
+    content = html,
+    caption = "Рассказ",
+  })
+  assert_true(res.ok, "send_document ok")
+  assert_eq(res.text, "Файл story.html отправлен в Telegram.", "send_document текст")
+  assert_eq(res.filename, "story.html", "send_document filename")
+  assert_eq(res.message_id, 321, "send_document message_id")
+  local dc = telegram_calls("sendDocument")
+  assert_eq(#dc, 1, "один вызов sendDocument")
+  assert_eq(dc[1].opts.method, "POST", "sendDocument POST")
+  contains(dc[1].opts.headers["Content-Type"], "multipart/form-data; boundary=", "multipart Content-Type")
+  local body = dc[1].opts.body
+  contains(body, 'name="chat_id"', "chat_id в multipart")
+  contains(body, "12345", "значение chat_id")
+  contains(body, 'name="caption"', "caption в multipart")
+  contains(body, "Рассказ", "значение caption")
+  contains(body, 'name="document"; filename="story.html"', "имя документа")
+  contains(body, "Content-Type: text/html; charset=utf-8", "MIME HTML")
+  contains(body, html, "содержимое HTML")
+  contains(last_status, "документ отправлен", "статус после документа")
+
+  reset_env()
+  res = call_tool("send_document", {
+    filename = "инструкция по роутеру.md",
+    content = "# Инструкция",
+  })
+  assert_true(res.ok, "send_document md ok")
+  assert_true(res.filename:match("^_+%.md$") ~= nil, "кириллица заменена в имени файла")
+  assert_true(res.filename:find("[А-Яа-яЁё]") == nil, "в имени файла нет кириллицы")
+  local md_body = telegram_calls("sendDocument")[1].opts.body
+  contains(md_body, "Content-Type: text/markdown; charset=utf-8", "MIME Markdown")
+  contains(md_body, "# Инструкция", "UTF-8 содержимое md")
+  not_contains(md_body, 'name="caption"', "без caption поля нет")
+
+  reset_env()
+  res = call_tool("send_document", { filename = "note", content = "текст", caption = string.rep("я", 1500) })
+  assert_true(res.ok, "send_document txt ok")
+  local txt_calls = telegram_calls("sendDocument")
+  local cap = txt_calls[1].opts.body:match('name="caption"\r\n\r\n(.-)\r\n')
+  assert_eq(utf8.len(cap), 1024, "caption обрезан до 1024 символов")
+  contains(txt_calls[1].opts.body, 'filename="note.txt"', "без расширения добавляется .txt")
+  contains(txt_calls[1].opts.body, "Content-Type: text/plain; charset=utf-8", "MIME txt")
+
+  reset_env()
+  res = call_tool("send_document", { filename = "", content = "x" })
+  assert_eq(res.filename, "document.txt", "пустое имя -> document.txt")
+
+  reset_env()
+  res = call_tool("send_document", { filename = "a.html", content = "" })
+  assert_false(res.ok, "пустое содержимое")
+  assert_eq(res.error, "empty_content", "empty_content код")
+  assert_eq(#calls, 0, "пустой документ не отправляется")
+
+  reset_env()
+  res = call_tool("send_document", { filename = "a.html", content = string.rep("a", 900 * 1024 + 1) })
+  assert_false(res.ok, "слишком большой документ")
+  assert_eq(res.error, "too_large", "too_large код")
+  assert_eq(#calls, 0, "большой документ не отправляется")
+
+  reset_env()
+  res = call_tool("send_document", { filename = "a.html" })
+  assert_false(res.ok, "нет content")
+  assert_eq(res.error, "empty_content", "без content -> empty_content")
+
+  reset_env()
+  res = call_tool("send_document", nil)
+  assert_false(res.ok, "нет аргументов")
+  assert_eq(res.error, "invalid_args", "invalid_args код")
+
+  reset_env({ bot_token = "", chat_id = "" })
+  res = call_tool("send_document", { filename = "a.txt", content = "x" })
+  assert_false(res.ok, "без настроек")
+  assert_eq(res.error, "not_configured", "not_configured код")
+
+  reset_env()
+  fetch_handler = function() return error_telegram(400, "Bad Request: file is empty") end
+  res = call_tool("send_document", { filename = "a.txt", content = "x" })
+  assert_false(res.ok, "ошибка Telegram")
+  assert_eq(res.error, "telegram_error", "telegram_error код")
+  assert_true(type(res.text) == "string" and #res.text > 0, "понятный текст ошибки")
+  print("OK send_document")
+end
+
 
 print("ALL TG-SENDER TESTS PASSED")

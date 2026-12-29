@@ -1,8 +1,8 @@
 # Telegram-диспетчер YaJarvis
 
-**Telegram-диспетчер и генератор картинок для умной колонки** — плагин для [YaJarvis](https://github.com/newfpv/YaJarvis) (автор проекта YaJarvis — **jeesus (NewFPV)**; автор плагина **[zadik47-code](https://github.com/zadik47-code)**).
+**Telegram-диспетчер, генератор картинок и документов для умной колонки** — плагин для [YaJarvis](https://github.com/newfpv/YaJarvis) (автор проекта YaJarvis — **jeesus (NewFPV)**; автор плагина **[zadik47-code](https://github.com/zadik47-code)**).
 
-Управляйте колонкой из Telegram как пультом: синее меню `/actions` с inline-кнопками, разовые команды `/cmd`, запуск макросов `voice-macros`, проверка пинга и DoH. А в обратную сторону — плагин озвучивает входящие текст и голосовые на колонке, отправляет текст и рисует картинки через Pollinations AI по голосовой команде или запросу Gemini-агента.
+Управляйте колонкой из Telegram как пультом: синее меню `/actions` с inline-кнопками, разовые команды `/cmd`, запуск макросов `voice-macros`, проверка пинга и DoH. А в обратную сторону — плагин озвучивает входящие текст и голосовые на колонке, отправляет текст, рисует картинки через Pollinations AI и присылает файлы `.html`, `.md`, `.txt` по голосовой команде или запросу Gemini-агента.
 
 Две стороны одного плагина:
 
@@ -11,7 +11,15 @@
 
 Конструктор картинок не требует API-ключей: нужны только токен Telegram-бота и ваш `chat_id` (плюс STT-провайдер в YaJarvis для голосовых сообщений).
 
-## Что нового в версии 1.2.0
+## Что нового в версии 1.3.0
+
+- Новый инструмент **`send_document`**: Gemini-агент сам генерирует текст, инструкцию, рассказ или аккуратный HTML-документ, а плагин упаковывает его в файл и отправляет в Telegram через `sendDocument` (multipart/form-data, как `sendPhoto` для картинок).
+- Поддерживаются расширения `.html`, `.htm`, `.md`, `.json`, `.csv`, `.txt` — MIME определяется по расширению (HTML как `text/html; charset=utf-8`, Markdown как `text/markdown; charset=utf-8` и т. д.). Если расширения нет, добавляется `.txt`.
+- Имя файла очищается: кириллица и спецсимволы заменяются на `_`, чтобы не ломать заголовок `Content-Disposition`; содержимое документа передаётся в UTF-8 без искажений.
+- Кириллица в имени файла заменяется на `_` (сам текст документа на русском сохраняется). Ограничения: содержимое до 900 КБ, подпись до 1024 символов.
+- Примеры голосовых запросов: «Напиши рассказ про птиц и скинь красивым HTML-файлом в телеграм», «Составь инструкцию по настройке роутера и отправь файлом в тг», «Сделай шпаргалку в markdown и пришли в телегу».
+
+## Что было в версии 1.2.0
 
 - **«Не_Shazam»** — голосовой командой отправляет название трека и исполнителя в Telegram-бот. Скажите «не шазам», «шазам» или «отправь в телеграм что играет» / «скинь в тг какую песню играет» / «отправь в телеграм кто поёт» — плагин спрашивает у колонки `jarvis.ask("что сейчас играет", { speak = false })`, получает «Играет «…», исполнитель …» и присылает сообщение «🎵 Не_Shazam» в чат. Команда `/now` (и `/shazam`) и кнопка «🎵 Не_Shazam — что играет» в `/actions` делают то же из Telegram. Если ничего не играет, придёт честный ответ ассистента.
 - Новый инструмент `now_playing` для Gemini-агента и `jarvis.plugins.call`.
@@ -73,7 +81,7 @@ now - Не_Shazam: что играет — в Telegram
 1. В Telegram откройте `@BotFather` → `/newbot` → задайте имя и username (должен оканчиваться на `bot`) → скопируйте HTTP API token.
 2. Нажмите **Start** в созданном боте (иначе Telegram запретит боту писать первым).
 3. Откройте `@userinfobot` → **Start** → скопируйте числовой ID. Для группы или канала добавьте бота администратором и укажите `chat_id` (обычно начинается с `-100`).
-4. Скачайте `jarvis-plugin.zip` из [релиза v1.2.0](https://github.com/zadik47-code/yajarvis-tg-sender/releases/tag/v1.2.0), установите в YaJarvis: «Плагины → Установить из файла».
+4. Скачайте `jarvis-plugin.zip` из [релиза v1.3.0](https://github.com/zadik47-code/yajarvis-tg-sender/releases/tag/v1.3.0), установите в YaJarvis: «Плагины → Установить из файла».
 5. В настройках плагина вставьте `bot_token` и `chat_id`, при необходимости измените `timeout_ms` и `image_size`.
 6. Чтобы принимать сообщения Telegram и озвучивать их на колонке, включите `listen_enabled` и укажите ваш числовой ID в `allowed_users` (если поле пустое, используется `chat_id`). Для голосовых сообщений должен быть выбран STT-провайдер в настройках YaJarvis.
 7. Настройте синюю кнопку «Меню» в @BotFather (раздел выше) — так команды будут под рукой.
@@ -116,12 +124,18 @@ now - Не_Shazam: что играет — в Telegram
 - `send_photo` — `{ url = "https://...", caption? }`. Отправляет картинку по прямой HTTP/HTTPS-ссылке; подпись обрезается до 1024 символов.
 - `draw_and_send` — `{ prompt = "...", caption? }`. Генерирует картинку через Pollinations AI и отправляет её в Telegram. Возвращает `{ ok, text, via = "upload"|"url_fallback", url, prompt, message_id?, warning?, error? }`.
 - `now_playing` — без параметров. «Не_Shazam»: спрашивает у колонки `jarvis.ask("что сейчас играет", { speak = false })` и отправляет название трека и исполнителя в Telegram. Возвращает `{ ok, text, now_playing?, message_id?, error? }`.
+- `send_document` — `{ filename = "story.html", content = "<!DOCTYPE html>…", caption? }`. Отправляет текстовый, Markdown или HTML-документ файлом в Telegram через `sendDocument` (multipart/form-data). Возвращает `{ ok, text, filename, mime, message_id?, error? }`. Содержимое до 900 КБ; кириллица в имени файла заменяется на `_`.
 
 Пример вызова из другого плагина:
 ```lua
 local res = jarvis.plugins.call("tg-sender", "send", { text = "Купить хлеб" })
 local pic = jarvis.plugins.call("tg-sender", "draw_and_send", { prompt = "кот в скафандре" })
 local track = jarvis.plugins.call("tg-sender", "now_playing", {})
+local doc = jarvis.plugins.call("tg-sender", "send_document", {
+  filename = "guide.html",
+  content = "<html><body><h1>Инструкция</h1></body></html>",
+  caption = "Инструкция",
+})
 ```
 
 ## Настройки

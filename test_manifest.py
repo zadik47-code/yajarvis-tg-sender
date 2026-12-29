@@ -35,7 +35,7 @@ CORE_TOOLS = {
     "home_assistant", "xiaomi_home", "smart_life",
 }
 EXPECTED_HOSTS = {"api.telegram.org", "image.pollinations.ai"}
-EXPECTED_TOOLS = {"send", "send_photo", "now_playing", "draw_and_send"}
+EXPECTED_TOOLS = {"send", "send_photo", "now_playing", "send_document", "draw_and_send"}
 
 
 def fail(msg):
@@ -70,8 +70,8 @@ def main():
         fail("author плагина — zadik47-code, а не автор YaJarvis")
     if not re.fullmatch(r"\d+\.\d+\.\d+", str(manifest.get("version", ""))):
         fail("version должен быть SemVer")
-    if manifest.get("version") != "1.2.0":
-        fail(f"ожидается версия 1.2.0: {manifest.get('version')!r}")
+    if manifest.get("version") != "1.3.0":
+        fail(f"ожидается версия 1.3.0: {manifest.get('version')!r}")
     if manifest.get("kind") != "lua" or manifest.get("main") != "main.lua":
         fail("ожидается kind=lua и main=main.lua")
     if manifest.get("api") != 1:
@@ -185,7 +185,8 @@ def main():
         "tools =", "handler = function", "command = function",
         "init = function", "configure = function", "getUpdates", "getFile",
         "api.telegram.org", "image.pollinations.ai",
-        "send", "send_photo", "now_playing", "draw_and_send", "Не_Shazam",
+        "send", "send_photo", "now_playing", "send_document", "draw_and_send",
+        "sendDocument", "Не_Shazam",
         "answerCallbackQuery", "editMessageText", "deleteMessage",
         "callback_query",
     ):
@@ -227,8 +228,8 @@ def main():
     for tool_name in re.findall(r'name\s*=\s*"([^"]+)"', lua):
         if tool_name in CORE_TOOLS:
             fail(f"инструмент {tool_name!r} конфликтует с CORE_TOOLS")
-    if set(re.findall(r'name\s*=\s*"(send|send_photo|now_playing|draw_and_send)"', lua)) != EXPECTED_TOOLS:
-        fail("в main.lua должны быть инструменты send, send_photo, now_playing, draw_and_send")
+    if set(re.findall(r'name\s*=\s*"(send|send_photo|now_playing|send_document|draw_and_send)"', lua)) != EXPECTED_TOOLS:
+        fail("в main.lua должны быть инструменты send, send_photo, now_playing, send_document, draw_and_send")
 
     hosts = set(re.findall(r"https://([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)", lua))
     if not hosts:

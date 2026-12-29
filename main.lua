@@ -10,6 +10,7 @@ local MAX_IMAGE_SIZE = 1536
 local MAX_TEXT_LEN = 4096
 local MAX_CAPTION_LEN = 1024
 local MAX_PROMPT_LEN = 800
+local MAX_DOCUMENT_BYTES = 900 * 1024
 local DEFAULT_POLL_INTERVAL_S = 2
 local MIN_POLL_INTERVAL_S = 1
 local MAX_POLL_INTERVAL_S = 60
@@ -756,6 +757,86 @@ local function send_generated(raw_prompt, caption)
     url = url,
     detail = terr,
     prompt = prompt,
+  }
+end
+
+local function guess_mime(filename)
+  local ext = tostring(filename or ""):lower():match("%.([^%.]+)$")
+  if ext == "html" or ext == "htm" then return "text/html; charset=utf-8" end
+  if ext == "md" then return "text/markdown; charset=utf-8" end
+  if ext == "json" then return "application/json; charset=utf-8" end
+  if ext == "csv" then return "text/csv; charset=utf-8" end
+  return "text/plain; charset=utf-8"
+end
+
+local function sanitize_filename(name)
+  local clean = tostring(name or "document.txt"):gsub("[^%w%._%-]", "_")
+  clean = clean:gsub("%.%.", "_")
+  if clean == "" then clean = "document.txt" end
+  local ext = clean:match("^.+%.([%w]+)$")
+  if not ext then
+    clean = clean .. ".txt"
+    ext = "txt"
+  end
+  if #clean > 120 then
+    local base = clean:sub(1, 120 - #ext - 1)
+    clean = base .. "." .. ext
+  end
+  return clean, ext
+end
+
+local function send_document_to_tg(filename, content, caption)
+  local ok_cfg, cfg_err = configured()
+  if not ok_cfg then
+    return { ok = false, error = "not_configured", text = cfg_err }
+  end
+  local body_content = tostring(content or "")
+  if body_content == "" then
+    return { ok = false, error = "empty_content", text = "Пустое содержимое документа." }
+  end
+  if #body_content > MAX_DOCUMENT_BYTES then
+    return { ok = false, error = "too_large", text = "Документ больше 900 КБ." }
+  end
+  local safe_name, ext = sanitize_filename(filename)
+  local mime = guess_mime(safe_name)
+  local cap = caption ~= nil and trim(tostring(caption)) or ""
+  cap = utf8_truncate(cap, MAX_CAPTION_LEN)
+  local boundary = "----YaJarvisDoc" .. tostring(random_seed())
+
+  local parts = {}
+  local function add_field(k, v)
+    parts[#parts + 1] = "--" .. boundary .. "\r\n"
+    parts[#parts + 1] = 'Content-Disposition: form-data; name="' .. k .. '"\r\n\r\n'
+    parts[#parts + 1] = tostring(v) .. "\r\n"
+  end
+  add_field("chat_id", cfg.chat_id)
+  if cap ~= "" then add_field("caption", cap) end
+  parts[#parts + 1] = "--" .. boundary .. "\r\n"
+  parts[#parts + 1] = 'Content-Disposition: form-data; name="document"; filename="'
+    .. safe_name .. '"\r\n'
+  parts[#parts + 1] = "Content-Type: " .. mime .. "\r\n\r\n"
+  parts[#parts + 1] = body_content .. "\r\n"
+  parts[#parts + 1] = "--" .. boundary .. "--\r\n"
+  local body = table.concat(parts)
+  local url = TELEGRAM_BASE .. cfg.bot_token .. "/sendDocument"
+  local ok, res = pcall(jarvis.fetch, url, {
+    method = "POST",
+    headers = { ["Content-Type"] = "multipart/form-data; boundary=" .. boundary },
+    body = body,
+    timeout_ms = cfg.timeout_ms,
+  })
+  local data, terr = parse_telegram_response(ok, res)
+  if not data then
+    set_status("Telegram: ошибка")
+    return { ok = false, error = "telegram_error", text = terr, filename = safe_name }
+  end
+  set_status("Telegram: документ отправлен")
+  return {
+    ok = true,
+    text = "Файл " .. safe_name .. " отправлен в Telegram.",
+    filename = safe_name,
+    mime = mime,
+    message_id = message_id_from(data),
   }
 end
 
@@ -1719,6 +1800,36 @@ local plugin = {
         local ok, result = pcall(send_now_playing)
         if ok then return result end
         return { ok = false, error = "internal_error", text = "Не_Shazam: не удалось отправить трек в Telegram." }
+      end,
+    },
+    {
+      name = "send_document",
+      description = "Создать текстовый, Markdown или HTML-документ (рассказ, инструкцию, конспект, список) и отправить его файлом в Telegram.",
+      parameters = {
+        type = "object",
+        properties = {
+          filename = {
+            type = "string",
+            description = "Имя файла с расширением, например: story.html, guide.md, note.txt",
+          },
+          content = {
+            type = "string",
+            description = "Полный текст или HTML-код документа",
+          },
+          caption = {
+            type = "string",
+            description = "Короткая подпись к файлу в Telegram (необязательно)",
+          },
+        },
+        required = { "filename", "content" },
+      },
+      handler = function(args)
+        if type(args) ~= "table" then
+          return { ok = false, error = "invalid_args", text = "Не переданы параметры документа." }
+        end
+        local ok, result = pcall(send_document_to_tg, args.filename, args.content, args.caption)
+        if ok then return result end
+        return { ok = false, error = "internal_error", text = "Не удалось отправить документ в Telegram." }
       end,
     },
     {
