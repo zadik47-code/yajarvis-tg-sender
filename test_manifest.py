@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Проверка plugin.json и Lua-пакета «Telegram и генерация картинок» под YaJarvis 0.11.8."""
+"""Проверка plugin.json и Lua-пакета «Telegram-диспетчер YaJarvis» под YaJarvis 0.11.8."""
 import json
 import re
 import sys
@@ -34,8 +34,8 @@ CORE_TOOLS = {
     "recall_conversation", "edit_memory", "switch_profile", "review_current_wake",
     "home_assistant", "xiaomi_home", "smart_life",
 }
-EXPECTED_HOSTS = {"api.telegram.org", "image.pollinations.ai"}
-EXPECTED_TOOLS = {"send", "send_photo", "now_playing", "send_document", "draw_and_send"}
+EXPECTED_HOSTS = {"api.telegram.org", "raw.githubusercontent.com"}
+EXPECTED_TOOLS = {"send", "send_link", "now_playing", "send_document", "search_and_send"}
 
 
 def fail(msg):
@@ -70,8 +70,8 @@ def main():
         fail("author плагина — zadik47-code, а не автор YaJarvis")
     if not re.fullmatch(r"\d+\.\d+\.\d+", str(manifest.get("version", ""))):
         fail("version должен быть SemVer")
-    if manifest.get("version") != "1.3.0":
-        fail(f"ожидается версия 1.3.0: {manifest.get('version')!r}")
+    if manifest.get("version") != "1.4.1":
+        fail(f"ожидается версия 1.4.1: {manifest.get('version')!r}")
     if manifest.get("kind") != "lua" or manifest.get("main") != "main.lua":
         fail("ожидается kind=lua и main=main.lua")
     if manifest.get("api") != 1:
@@ -146,7 +146,7 @@ def main():
             if default < lo or default > hi:
                 fail(f"settings.{key}: default вне диапазона min..max")
     for required_key in (
-        "bot_token", "chat_id", "timeout_ms", "image_size",
+        "bot_token", "chat_id", "timeout_ms",
         "listen_enabled", "allowed_users", "poll_interval_s",
     ):
         if required_key not in settings_by_key:
@@ -158,7 +158,7 @@ def main():
         fail("bot_token должен быть type=password")
     if settings_by_key["chat_id"].get("type") != "text":
         fail("chat_id должен быть type=text")
-    for num_key in ("timeout_ms", "image_size", "poll_interval_s"):
+    for num_key in ("timeout_ms", "poll_interval_s"):
         if settings_by_key[num_key].get("type") != "number":
             fail(f"{num_key} должен быть type=number")
     if settings_by_key["listen_enabled"].get("type") != "bool":
@@ -184,8 +184,8 @@ def main():
         "jarvis.timers.after", "jarvis.timers.cancel",
         "tools =", "handler = function", "command = function",
         "init = function", "configure = function", "getUpdates", "getFile",
-        "api.telegram.org", "image.pollinations.ai",
-        "send", "send_photo", "now_playing", "send_document", "draw_and_send",
+        "api.telegram.org",
+        "send", "send_link", "now_playing", "send_document", "search_and_send",
         "sendDocument", "Не_Shazam",
         "answerCallbackQuery", "editMessageText", "deleteMessage",
         "callback_query",
@@ -194,7 +194,8 @@ def main():
             fail(f"в main.lua нет {needle}")
     fetch_lines = [
         line for line in lua.splitlines()
-        if "jarvis.fetch" in line and "type(jarvis.fetch)" not in line
+        if ("jarvis.fetch" in line or "jarvis.fetch_async" in line)
+        and "type(jarvis.fetch" not in line
     ]
     if not fetch_lines:
         fail("в main.lua нет вызовов jarvis.fetch")
@@ -228,17 +229,21 @@ def main():
     for tool_name in re.findall(r'name\s*=\s*"([^"]+)"', lua):
         if tool_name in CORE_TOOLS:
             fail(f"инструмент {tool_name!r} конфликтует с CORE_TOOLS")
-    if set(re.findall(r'name\s*=\s*"(send|send_photo|now_playing|send_document|draw_and_send)"', lua)) != EXPECTED_TOOLS:
-        fail("в main.lua должны быть инструменты send, send_photo, now_playing, send_document, draw_and_send")
+    if set(re.findall(r'name\s*=\s*"(send|send_link|now_playing|send_document|search_and_send)"', lua)) != EXPECTED_TOOLS:
+        fail("в main.lua должны быть инструменты send, send_link, now_playing, send_document, search_and_send")
 
     hosts = set(re.findall(r"https://([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+)", lua))
     if not hosts:
         fail("не найдены HTTPS-хосты в main.lua")
-    if not hosts <= EXPECTED_HOSTS:
-        fail(f"в main.lua есть хосты вне network_allow: {sorted(hosts - EXPECTED_HOSTS)}")
-    for host in EXPECTED_HOSTS:
+    if not hosts <= (EXPECTED_HOSTS | {"music.yandex.ru"}):
+        fail(f"в main.lua есть хосты вне network_allow: {sorted(hosts - (EXPECTED_HOSTS | {"music.yandex.ru"}))}")
+    for host in {"api.telegram.org"}:
         if host not in hosts:
             fail(f"в main.lua не используется хост {host}")
+
+    for removed in ("image.pollinations.ai", "image_size", "send_photo", "draw_and_send", "sendPhoto"):
+        if removed in lua or removed in (ROOT / "plugin.json").read_text(encoding="utf-8"):
+            fail(f"в пакете осталась удалённая функция {removed}")
 
     print("MANIFEST TESTS PASSED")
     print(f"id={pid} version={manifest['version']} min_core={min_core} permissions={permissions}")

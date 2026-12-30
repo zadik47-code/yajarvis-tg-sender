@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Установить Lua 5.4
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lua5.4 lua-cjson
+
+      - name: Синтаксис main.lua
+        run: luac5.4 -p main.lua
+
+      - name: Mock-тесты
+        run: lua5.4 test.lua
+
+      - name: Дополнительные mock-тесты (новые функции)
+        run: lua5.4 test_extra.lua
+
+      - name: Проверка манифеста и ограничений песочницы
+        run: python3 test_manifest.py
+
+      - name: Проверка версии, тега, ZIP и SHA256SUMS
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, re, sys, zipfile
+          from pathlib import Path
+
+          root = Path(".")
+          manifest = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
+          version = manifest["version"]
+          if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+              sys.exit(f"некорректная версия {version!r}")
+
+          ref = os.environ.get("GITHUB_REF", "")
+          if ref.startswith("refs/tags/"):
+              tag = ref[len("refs/tags/"):]
+              if tag != f"v{version}":
+                  sys.exit(f"тег {tag} не совпадает с версией plugin.json {version} (ожидается v{version})")
+
+          sums = (root / "SHA256SUMS").read_text(encoding="utf-8").strip().splitlines()
+          entry = [line.split() for line in sums if line.strip()]
+          if len(entry) != 1 or entry[0][-1] != "jarvis-plugin.zip":
+              sys.exit(f"SHA256SUMS должен содержать ровно строку для jarvis-plugin.zip: {sums!r}")
+          expected = entry[0][0]
+          digest = hashlib.sha256((root / "jarvis-plugin.zip").read_bytes()).hexdigest()
+          if digest != expected:
+              sys.exit(f"SHA-256 jarvis-plugin.zip {digest} != SHA256SUMS {expected}")
+
+          with zipfile.ZipFile(root / "jarvis-plugin.zip") as zf:
+              names = sorted(zf.namelist())
+              if names != ["main.lua", "plugin.json"]:
+                  sys.exit(f"в ZIP должны быть только main.lua и plugin.json: {names}")
+              for name in names:
+                  if zf.read(name) != (root / name).read_bytes():
+                      sys.exit(f"{name} в ZIP отличается от файла в репозитории")
+
+          changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
+          if f"## [{version}]" not in changelog:
+              sys.exit(f"в CHANGELOG.md нет раздела для версии {version}")
+          print(f"OK: версия {version}, ZIP и SHA256SUMS согласованы")
+          PY

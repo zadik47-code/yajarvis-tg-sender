@@ -1,0 +1,15 @@
+#EXTM3U
+# Source: https://github.com/DmitrySandalov/iptv-playlists/blob/master/general/radio/ru.m3u
+# Stream URLs extracted; playback not verified.
+#EXTINF:-1,DFM Rap
+https://dfm-dfmrap.hostingradio.ru/dfmrap96.aacp
+#EXTINF:-1,DFM Trap
+https://dfm-dfmtrap.hostingradio.ru/dfmtrap96.aacp
+#EXTINF:-1,Studio 21
+http://icecast-studio21.cdnvideo.ru/S21cl_1r
+#EXTINF:-1,Like FM
+https://pub0102.101.ru:8443/stream/reg/aac/64/region_like_tz_0
+#EXTINF:-1,Новое Радио
+http://icecast.newradio.cdnvideo.ru/newradio3
+#EXTINF:-1,Радио Рекорд
+https://hls-01-radiorecord.hostingradio.ru/record/96/playlist.m3u8

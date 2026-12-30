@@ -1,0 +1,38 @@
+[
+  {
+    "name": "DFM Rap",
+    "url": "https://dfm-dfmrap.hostingradio.ru/dfmrap96.aacp",
+    "genre": "",
+    "aliases": ""
+  },
+  {
+    "name": "DFM Trap",
+    "url": "https://dfm-dfmtrap.hostingradio.ru/dfmtrap96.aacp",
+    "genre": "",
+    "aliases": ""
+  },
+  {
+    "name": "Studio 21",
+    "url": "http://icecast-studio21.cdnvideo.ru/S21cl_1r",
+    "genre": "",
+    "aliases": ""
+  },
+  {
+    "name": "Like FM",
+    "url": "https://pub0102.101.ru:8443/stream/reg/aac/64/region_like_tz_0",
+    "genre": "",
+    "aliases": ""
+  },
+  {
+    "name": "Новое Радио",
+    "url": "http://icecast.newradio.cdnvideo.ru/newradio3",
+    "genre": "",
+    "aliases": ""
+  },
+  {
+    "name": "Радио Рекорд",
+    "url": "https://hls-01-radiorecord.hostingradio.ru/record/96/playlist.m3u8",
+    "genre": "",
+    "aliases": ""
+  }
+]
